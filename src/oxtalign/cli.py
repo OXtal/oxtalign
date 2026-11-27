@@ -22,9 +22,12 @@ from .compare import compare, match_profile
 from .overlay import build_overlay, pdb_text, render_html
 
 VERBS = ("compare", "matrix", "dedup", "score", "overlay")
+_REASSEMBLE_HELP = ("re-assemble a structure whose molecules cannot be delimited, or differ in composition "
+                    "from the other side's, guided by the other structure")
 
 
-def _match_options(sp, *, inversion=True):
+def _match_options(sp):
+    """The comparison options every verb shares."""
     sp.add_argument("--n", type=int, default=15, help="coordination-shell size (default 15)")
     sp.add_argument("--tol", type=float, default=1.0,
                     help="per-molecule RMSD inlier tolerance in Å (default 1.0)")
@@ -32,13 +35,27 @@ def _match_options(sp, *, inversion=True):
                     help="keep H atoms (default: heavy atoms only)")
     sp.add_argument("--allow-partial", action="store_true",
                     help="tolerate small atom-count / counter-salt differences (partial overlay)")
-    if inversion:
-        sp.add_argument("--no-inversion", action="store_true", help="disallow the mirror-image overlay")
+    sp.add_argument("--topology", choices=("auto", "strict", "ignore"), default="auto",
+                    help="atom correspondence: bond-preserving where the bond graphs agree (auto), "
+                         "never match differing graphs (strict), or by position only (ignore)")
+    sp.add_argument("--symmetric", action="store_true",
+                    help="compare in both directions and keep the better match")
+    sp.add_argument("--search", choices=("standard", "exhaustive"), default="standard",
+                    help="search effort: standard (default) or exhaustive (every stage for an "
+                         "incomplete match; several times slower on pairs that do not match)")
+    sp.add_argument("--bonds", choices=("auto", "file", "perceive"), default="auto",
+                    help="where molecules come from: perceived bonds (auto for small-molecule CIFs), "
+                         "the file's own bond list (file), or perception even if it has one (perceive)")
+    sp.add_argument("--inversion", action="store_true",
+                    help="also try the mirror-image overlay, so that a packing matches its enantiomorph "
+                         "(off by default; the result says when it was used)")
+    sp.add_argument("--no-inversion", action="store_true", help=argparse.SUPPRESS)   # the default now
 
 
 def _match_kwargs(args) -> dict:
-    return dict(n=args.n, allow_inversion=not args.no_inversion, mol_rmsd_tol=args.tol,
-                include_hydrogens=args.include_hydrogens, allow_partial=args.allow_partial)
+    return dict(n=args.n, allow_inversion=args.inversion and not args.no_inversion, mol_rmsd_tol=args.tol,
+                include_hydrogens=args.include_hydrogens, allow_partial=args.allow_partial,
+                topology=args.topology, symmetric=args.symmetric, search=args.search, bonds=args.bonds)
 
 
 def _nan_safe(o):
@@ -55,6 +72,7 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("a")
     sp.add_argument("b")
     _match_options(sp)
+    sp.add_argument("--reassemble", action="store_true", help=_REASSEMBLE_HELP)
     sp.add_argument("--profile", action="store_true",
                     help="coverage curve: n_matched + RMSD_n at tol = 1, 2, 3 Å")
     sp.add_argument("--json", action="store_true", help="emit JSON")
@@ -81,8 +99,8 @@ def _parser() -> argparse.ArgumentParser:
     sp.add_argument("--truth", nargs="+", required=True,
                     help="truth CIFs or directories, matched to predictions by refcode "
                          "(filename prefix before the first underscore; trailing polymorph digits ignored)")
-    sp.add_argument("--n", type=int, default=15)
-    sp.add_argument("--tol", type=float, default=1.0)
+    _match_options(sp)
+    sp.add_argument("--reassemble", action="store_true", help=_REASSEMBLE_HELP)
     sp.add_argument("--jobs", type=int, default=1, help="worker processes (default 1)")
     sp.add_argument("--pin-cores", action="store_true", help="one worker per physical core (dedicated node)")
     sp.add_argument("--csv", help="write the per-prediction rows to this CSV file")
@@ -109,8 +127,9 @@ def _legacy(argv: list[str]) -> list[str]:
 
 def _compare(args) -> int:
     if args.profile:
-        rows = match_profile(args.a, args.b, n=args.n, allow_inversion=not args.no_inversion,
-                             allow_partial=args.allow_partial, include_hydrogens=args.include_hydrogens)
+        options = _match_kwargs(args)
+        del options["mol_rmsd_tol"]                  # the profile has its own tolerances
+        rows = match_profile(args.a, args.b, reassemble=args.reassemble, **options)
         if args.json:
             print(json.dumps({"a": args.a, "b": args.b, "profile": rows}, indent=2, default=_nan_safe))
         else:
@@ -120,10 +139,12 @@ def _compare(args) -> int:
                 print(f"  tol={row['tol']:.1f} Å:  matched {row['n_matched']:2d}/{args.n}"
                       f"   RMSD_{args.n}={rms}   {row['status']}")
         return 0
-    r = compare(args.a, args.b, **_match_kwargs(args))
+    r = compare(args.a, args.b, reassemble=args.reassemble, **_match_kwargs(args))
     if args.json:
         out = {"a": args.a, "b": args.b, "n": r.n, "rmsd_n": r.rmsd_n, "n_matched": r.n_matched,
                "status": r.status, "rmsd_1": r.rmsd_1, "inverted": r.inverted,
+               "rmsd_capped": r.rmsd_capped, "bond_preserving": r.bond_preserving,
+               "graphs_differ": r.graphs_differ, "anchor": r.anchor,
                "radius_of_gyration": list(r.radius_of_gyration), "message": r.message}
         print(json.dumps(out, indent=2, default=_nan_safe))
     else:
@@ -131,6 +152,9 @@ def _compare(args) -> int:
         if r.rmsd_1 is not None:
             print(f"RMSD_1 (central conformer) = {r.rmsd_1:.4f} Å"
                   + ("   [enantiomer / mirror overlay]" if r.inverted else ""))
+        if r.graphs_differ:
+            print(f"{r.graphs_differ} matched molecule(s) have a different bond graph in the two "
+                  "structures; their atoms were paired by position")
         if r.message:
             print(r.message)
     return 0
@@ -204,8 +228,8 @@ def _score(args) -> int:
             code = refcode_from_filename(pth.name)
             for key in {code, code.rstrip("0123456789")}:        # QAXMEH24.cif serves QAXMEH_* predictions
                 truth_map.setdefault(key, []).append(str(pth))
-    rows = score_predictions(args.pred_dir, truth_map, n=args.n, mol_rmsd_tol=args.tol, n_jobs=args.jobs,
-                             pin_cores=args.pin_cores)
+    rows = score_predictions(args.pred_dir, truth_map, n_jobs=args.jobs, pin_cores=args.pin_cores,
+                             reassemble=args.reassemble, **_match_kwargs(args))
     passed = sum(bool(r["passed"]) for r in rows)
     need = int(np.ceil(args.n / 2))
     print(f"{passed}/{len(rows)} predictions match a truth polymorph "
@@ -225,9 +249,9 @@ def _score(args) -> int:
 
 def _overlay(args) -> int:
     match_tol = args.tol if args.match_tol is None else args.match_tol
-    payload = build_overlay(args.a, args.b, n=args.n, match_tol=match_tol,
-                            allow_inversion=not args.no_inversion, include_hydrogens=args.include_hydrogens,
-                            allow_partial=args.allow_partial)
+    options = _match_kwargs(args)
+    del options["mol_rmsd_tol"]                      # the overlay is aligned at its match tolerance
+    payload = build_overlay(args.a, args.b, match_tol=match_tol, **options)
     html = args.html or (None if args.pdb else "overlay.html")
     if html:
         Path(html).write_text(render_html(payload))

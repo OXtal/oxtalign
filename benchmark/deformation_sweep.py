@@ -3,10 +3,15 @@ its centroid + random translation), scaled so the heavy-atom RMS displacement hi
 the deformed P1 cell back to the original. RMSD_15 should track d while the packing is recognisable, and
 n_matched should fall once it is not.
 
-    uv run python benchmark/deformation_sweep.py            # -> benchmark/results/deformation_sweep.csv
+    python benchmark/deformation_sweep.py            # -> <results>/deformation_sweep.csv
+
+Settings: shell 15, per-molecule tolerance 1 A, inversion allowed, search="standard", bonds perceived.
+The source CIFs are CSD entries under <data>/tests/data (not distributed); <data> is $OXTALIGN_BENCH_DATA
+or the repository root, <results> is $OXTALIGN_BENCH_RESULTS or benchmark/results.
 """
 import csv
 import math
+import os
 import sys
 import tempfile
 from pathlib import Path
@@ -16,8 +21,9 @@ import numpy as np
 import oxtalign
 
 REPO = Path(__file__).resolve().parents[1]
-DATA = REPO / "tests" / "data"
-OUT = REPO / "benchmark" / "results" / "deformation_sweep.csv"
+DATA = Path(os.environ.get("OXTALIGN_BENCH_DATA", REPO)) / "tests" / "data"
+OUT = Path(os.environ.get("OXTALIGN_BENCH_RESULTS", REPO / "benchmark" / "results")) / "deformation_sweep.csv"
+SETTINGS = dict(n=15, mol_rmsd_tol=1.0, allow_inversion=True, search="standard")
 SOURCES = ["experimental/CAPRYL.cif", "experimental/HOLSUX/HOLSUX.cif", "experimental/ROY/QAXMEH24.cif",
            "experimental/NOFJEX/NOFJEX.cif", "experimental/OBEQIX.cif",
            "experimental/galunisertib/Galunisertib_FORM_I.cif", "csd_families/YUFZOQ/YUFZOQ01.cif",
@@ -82,14 +88,14 @@ def main():
                 var = Path(tmp) / f"{tag}_d{j:02d}.cif"
                 write_p1_cif(var, f"{tag}_d{j}", cell, elements, np.vstack(new))
                 try:
-                    r = oxtalign.compare(str(ref), str(var), n=15)
+                    r = oxtalign.compare(str(ref), str(var), **SETTINGS)
                     rec = {"n_matched": r.n_matched, "rmsd_15": r.rmsd_n, "status": r.status}
                 except ValueError as e:                      # molecules pushed into one bonded network
                     rec = {"n_matched": 0, "rmsd_15": float("nan"), "status": f"unassemblable: {e}"[:60]}
                 rows.append({"source": tag, "z": len(mols), "heavy_atoms": len(elements), "target_d": d,
                              "rms_displacement": _rms(mols, new), **rec})
             print(f"{tag}: done", file=sys.stderr)
-    OUT.parent.mkdir(exist_ok=True)
+    OUT.parent.mkdir(parents=True, exist_ok=True)
     with open(OUT, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
         w.writeheader()

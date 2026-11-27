@@ -1,14 +1,20 @@
 """Sample real polymorph families from the CSD, save CIFs, and score all within-family pairs with
-COMPACK. Run in the ccdc env:  micromamba run -n ccdc python fetch_and_compack.py [--families N] [--jobs N]
+COMPACK. Run in the ccdc env (needs a CSD licence):
+    micromamba run -n ccdc python benchmark/fetch_and_compack.py [--families N] [--jobs N]
 
 A "family" = entries sharing a 6-letter refcode base (CSD's own grouping for the same compound /
 its redeterminations & polymorphs). We sample random entries, expand each to its family, keep
 organic-ish families with >=3 members of reasonable size, write CIFs, and run COMPACK pairwise.
-Writes results/compack_reference.csv, which compare_to_compack.py and plot_figures.py read.
+CIFs go to <data>/tests/data/csd_families/ ($OXTALIGN_BENCH_DATA, else the repository root); the
+curated families are read from <data>/tests/data/experimental/. Writes <results>/compack_reference.csv
+($OXTALIGN_BENCH_RESULTS, else benchmark/results/), which oxtalign_bench.py and plot_figures.py read.
+COMPACK settings: shell 15 with 50 % distance and 75 deg angle tolerances (shell 1: 20 % and 20 deg),
+hydrogens and bond counts/types ignored, inversion allowed, 15 s timeout.
 """
 import argparse
 import csv
 import itertools
+import os
 import random
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -16,9 +22,9 @@ from pathlib import Path
 from ccdc.crystal import PackingSimilarity
 from ccdc.io import CrystalReader, EntryReader
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(os.environ.get("OXTALIGN_BENCH_DATA", Path(__file__).resolve().parents[1]))
 CIF_DIR = REPO / "tests" / "data" / "csd_families"
-OUT = Path(__file__).resolve().parent / "results" / "compack_reference.csv"
+OUT = Path(os.environ.get("OXTALIGN_BENCH_RESULTS", Path(__file__).resolve().parent / "results")) / "compack_reference.csv"
 CURATED = REPO / "tests" / "data" / "experimental"
 TARGET_PAIRS = 2000
 MAX_MEMBERS = 5

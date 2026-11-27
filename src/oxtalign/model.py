@@ -51,6 +51,9 @@ class RawStructure:
     cell: UnitCell | None
     explicit_bonds: list[tuple[int, int]] | None  # global atom indices, or None
     source: str
+    # Periodic inputs with a bond list: fractional positions (K, 2, 3) of the two bonded sites of each
+    # explicit bond (symmetry codes resolved), parallel to explicit_bonds. None for clusters.
+    bond_sites: np.ndarray | None = None
 
     def __len__(self) -> int:
         return len(self.elements)
@@ -97,6 +100,10 @@ class Structure:
     # is a pure function of the fields above, so it is excluded from equality and dropped on pickling
     # -- batch workers rebuild it lazily rather than receiving it over the process boundary.
     cache: dict = field(default_factory=dict, repr=False, compare=False)
+    # How the molecules were delimited, set by assemble(): "perceived" (covalent radii + 0.40 A),
+    # "perceived, ionic metals" (the percolation fallback), "explicit" (a supplied bond list), or
+    # "guided: ..." (re-assembled to match a reference's molecular composition; see load(like=...)).
+    assembly: str = ""
 
     def __getstate__(self) -> dict:
         return {**self.__dict__, "cache": {}}
@@ -116,6 +123,21 @@ class ComparisonResult:
     rmsd_1: float | None = None           # central-molecule conformer/lattice check
     inverted: bool = False                   # True if the optimal fit used an improper rotation
     central_a: int = -1                      # index of A's central molecule the match anchored on
+    # compare(..., symmetric=True) may keep the B-anchored direction: anchor == "b", central_b is
+    # the molecule of B whose shell was matched and central_a the molecule of A overlaid on it.
+    anchor: str = "a"
+    central_b: int = -1
+    # Continuous companion of (n_matched, rmsd_n) for ranking: the atom-weighted RMSD over the WHOLE
+    # n-molecule shell with each molecule's deviation capped at mol_rmsd_tol, so an unmatched
+    # molecule costs exactly the cap. In [0, mol_rmsd_tol]; the lowest value over the overlays
+    # refined, which is usually but not necessarily the overlay ``transform`` describes.
+    rmsd_capped: float = float("nan")
+    # Atom-correspondence audit (see compare's ``topology``). bond_preserving: every matched
+    # molecule is overlaid by a graph isomorphism of the perceived bond graphs (None: not checked,
+    # topology="ignore"). graphs_differ: matched molecules whose bond graph is not isomorphic to
+    # their partner's, which were therefore paired atom-to-atom geometrically.
+    bond_preserving: bool | None = None
+    graphs_differ: int = 0
     message: str = ""
 
     def __repr__(self) -> str:  # concise, readable

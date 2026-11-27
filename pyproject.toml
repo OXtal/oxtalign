@@ -1,12 +1,12 @@
 [project]
 name = "oxtalign"
-version = "0.1.0"
+version = "0.2.0"
 description = "OXtalign: fast, open RMSD_n crystal-packing similarity for molecular crystals"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-keywords = ["crystallography", "crystal-structure-prediction", "polymorph", "packing-similarity", "RMSD", "COMPACK", "CIF"]
+keywords = ["crystallography", "crystal-structure-prediction", "polymorph", "packing-similarity", "RMSD", "RMSD_n", "COMPACK", "CIF", "molecular-crystals"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering :: Chemistry",
@@ -39,9 +39,9 @@ build-backend = "hatchling.build"
 packages = ["src/oxtalign"]
 
 [tool.hatch.build.targets.sdist]
-# the sdist carries the library, its tests and METHOD.md; the rendered figures (4 MB) and the
-# COMPACK benchmark live in the repository only
-exclude = ["benchmark", ".github", "docs/figures", "docs/social", ".env", "scratch"]
+# the sdist carries the library, its tests and METHOD.md; figures, benchmarks and the web app live in
+# the repository only
+exclude = ["benchmark", ".github", "docs/figures", ".env", "scratch", "web", ".claude"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

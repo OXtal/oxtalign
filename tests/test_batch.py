@@ -79,3 +79,81 @@ def test_score_predictions_parallel_matches_serial(exp, pred, tmp_path):
     assert serial == parallel
     by_file = {r["file"]: r for r in serial}
     assert by_file["HOLSUX_pred.cif"]["passed"] is True and by_file["HOLSUX_pred.cif"]["nmatched_15"] == 15
+
+
+_OPTIONS = dict(allow_inversion=False, match_fraction=0.4, allow_partial=True, refine_schedule=(2.0,),
+                topology="ignore", symmetric=True, search="exhaustive")
+
+
+def _spy_on_compare_structures(monkeypatch, *module_names):
+    import sys
+    seen = []
+    for name in module_names:
+        module = sys.modules[name]
+        original = module.compare_structures
+
+        def spy(*args, _original=original, **kw):
+            seen.append(kw)
+            return _original(*args, **kw)
+
+        monkeypatch.setattr(module, "compare_structures", spy)
+    return seen
+
+
+def test_every_entry_point_takes_the_comparison_options(exp, tmp_path, monkeypatch):
+    """compare, match_profile, distance_matrix, compare_to_polymorph_set and score_predictions hand the
+    same options to the matching core."""
+    import shutil
+
+    from oxtalign import compare, match_profile
+    from oxtalign.batch import compare_to_polymorph_set, score_predictions
+
+    seen = _spy_on_compare_structures(monkeypatch, "oxtalign.compare", "oxtalign.batch")
+    a, b = str(exp / "HOLSUX" / "HOLSUX.cif"), str(exp / "HOLSUX" / "HOLSUX01.cif")
+    shutil.copy(b, tmp_path / "HOLSUX_pred.cif")
+    load_options = dict(include_hydrogens=True, drop_minor_occupancy=False, bonds="perceive")
+
+    def handed_on():
+        assert seen, "the matching core was not called"
+        for kw in seen:
+            assert {k: kw[k] for k in _OPTIONS} == _OPTIONS
+        seen.clear()
+
+    direct = compare(a, b, mol_rmsd_tol=1.25, **_OPTIONS, **load_options)
+    handed_on()
+    (row,) = match_profile(a, b, tols=(1.25,), **_OPTIONS, **load_options)
+    handed_on()
+    assert (row["n_matched"], row["rmsd_n"]) == (direct.n_matched, direct.rmsd_n)
+    assert row["status"] == direct.status
+    matrix, results, _ = distance_matrix([a, b], mol_rmsd_tol=1.25, **_OPTIONS, **load_options)
+    handed_on()
+    assert results[(0, 1)].rmsd_n == direct.rmsd_n
+    best, path = compare_to_polymorph_set(a, [b], mol_rmsd_tol=1.25, **_OPTIONS, **load_options)
+    handed_on()
+    assert path == b and best.rmsd_n == direct.rmsd_n
+    (scored,) = score_predictions(str(tmp_path), {"HOLSUX": [a]}, mol_rmsd_tol=1.25, **_OPTIONS,
+                                  **load_options)
+    handed_on()
+    assert scored["nmatched_15"] == 15 and scored["rmsd_15"] == direct.rmsd_n
+
+
+def test_score_predictions_defaults_are_those_of_compare(exp, tmp_path):
+    import inspect
+    import shutil
+
+    from oxtalign import compare, match_profile
+    from oxtalign.batch import score_predictions
+
+    reference = inspect.signature(compare).parameters
+    for function in (match_profile, score_predictions):
+        own = inspect.signature(function).parameters
+        shared = set(reference) & set(own)
+        assert shared >= {"n", "allow_inversion", "match_fraction", "include_hydrogens",
+                          "drop_minor_occupancy", "allow_partial", "refine_schedule", "topology", "symmetric",
+                          "bonds", "reassemble", "search"}
+        assert all(own[k].default == reference[k].default for k in shared), function.__name__
+    shutil.copy(exp / "HOLSUX" / "HOLSUX01.cif", tmp_path / "HOLSUX_pred.cif")
+    a = str(exp / "HOLSUX" / "HOLSUX.cif")
+    (row,) = score_predictions(str(tmp_path), {"HOLSUX": [a]})
+    direct = compare(str(tmp_path / "HOLSUX_pred.cif"), a)
+    assert row["rmsd_15"] == direct.rmsd_n and row["nmatched_15"] == direct.n_matched

@@ -10,6 +10,7 @@ import math
 import multiprocessing
 import os
 import signal
+import sys
 import threading
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -17,6 +18,7 @@ from pathlib import Path
 import numpy as np
 from scipy.spatial import cKDTree
 
+from .assemble import composition
 from .compare import compare, load
 from .elements import vdw_radius
 from .matching import compare_structures
@@ -28,6 +30,7 @@ from .model import ComparisonResult, Structure
 # SAME `_compare_one` on a process main thread (the SIGALRM guard is therefore active in both), so
 # results are identical regardless of n_jobs -- except a pair that actually hits the wall-clock
 # timeout, whose outcome depends on machine load rather than n_jobs.
+_LOAD_OPTIONS = ("include_hydrogens", "drop_minor_occupancy", "bonds")      # of `load`; the rest: compare's
 _WORKER_STRUCTS: list[Structure] = []
 _WORKER_TRUTHS: dict[str, Structure | None] = {}
 
@@ -112,7 +115,11 @@ def _init_worker(structs, truths=None, cores=None, counter=None):
 def _pool(n_jobs: int, structs, truths=None, pin_cores: bool = False) -> ProcessPoolExecutor:
     cores = physical_cores() if pin_cores else []
     counter = multiprocessing.Value("i", 0) if cores else None
-    return ProcessPoolExecutor(max_workers=n_jobs, initializer=_init_worker,
+    # Workers read the loaded structures from a module global set by the initializer. Under fork the
+    # children inherit them for free; spawn and forkserver (the default from Python 3.14) pickle the
+    # whole list to every worker, which dominates the run for a few thousand structures.
+    context = multiprocessing.get_context("fork") if sys.platform == "linux" else None
+    return ProcessPoolExecutor(max_workers=n_jobs, mp_context=context, initializer=_init_worker,
                                initargs=(structs, truths, cores, counter))
 
 
@@ -160,6 +167,9 @@ def distance_matrix(paths: list[str], *, n: int = 15, n_jobs: int = 1,
                     timeout: float | None = 120.0, pin_cores: bool = False, **kw):
     """Symmetric RMSD_n matrix over a set of structures (failed/non-matching pairs -> inf).
 
+    ``kw`` are the options of `compare` (``reassemble`` excepted: every structure is assembled
+    once, on its own).
+
     n_jobs > 1 fans the pairwise comparisons out across processes; results are identical to the
     serial path (same `_compare_one`). Pairs are dispatched largest-first in small chunks so a few
     slow pairs cannot leave the other workers idle at the end. `pin_cores=True` additionally binds
@@ -169,7 +179,7 @@ def distance_matrix(paths: list[str], *, n: int = 15, n_jobs: int = 1,
     A structure that cannot be assembled (infinite bonded network) is None; its pairs are inf/failed.
     """
     # Split load-time options out of kw; whatever remains is forwarded to compare_structures.
-    load_kw = {k: kw.pop(k) for k in ("include_hydrogens", "drop_minor_occupancy") if k in kw}
+    load_kw = {k: kw.pop(k) for k in _LOAD_OPTIONS if k in kw}
     if n_jobs == 1 or len(paths) < 8:            # a pool costs ~0.1 s to start; a CIF ~17 ms to load
         structs = [_try_load(p, **load_kw) for p in paths]
     else:                                        # parsing + assembly is per-file work too: do it in the pool
@@ -210,9 +220,13 @@ def compare_to_polymorph_set(query: str | Structure, truth_cifs: list[str], *, n
                              **kw) -> tuple[ComparisonResult, str]:
     """Compare a query to every truth polymorph; return (best result, best truth path).
 
-    "Best" = passing match with lowest RMSD_n; falls back to the most molecules matched.
+    "Best" = passing match with lowest RMSD_n; falls back to the most molecules matched. ``kw`` are
+    the options of `compare`. A query given as a path is loaded once with the loading options,
+    unless ``reassemble`` asks for it to be assembled against each truth in turn.
     """
-    q = query if isinstance(query, Structure) else load(query)
+    q = query
+    if not isinstance(query, Structure) and not kw.get("reassemble"):
+        q = load(query, **{k: kw[k] for k in _LOAD_OPTIONS if k in kw})
     best, best_path = None, None
     for tpath in truth_cifs:
         r = compare(q, tpath, n=n, **kw)
@@ -235,7 +249,11 @@ def refcode_from_filename(name: str) -> str:
 
 
 def score_predictions(pred_dir: str, truth_map: dict[str, list[str]], *, n: int = 15,
-                      mol_rmsd_tol: float = 1.0, match_fraction: float = 0.5,
+                      allow_inversion: bool = False, mol_rmsd_tol: float = 1.0, match_fraction: float = 0.5,
+                      include_hydrogens: bool = False, drop_minor_occupancy: bool = True,
+                      allow_partial: bool = False, refine_schedule: tuple[float, ...] = (1.5,),
+                      topology: str = "auto", symmetric: bool = False, bonds: str = "auto",
+                      reassemble: bool = False, search: str = "standard",
                       clash_tol: float = 0.4, lattice_tol: float = 0.5, n_jobs: int = 1,
                       pin_cores: bool = False) -> list[dict]:
     """Score every predicted CIF against its ground-truth polymorph set (legacy CSV schema).
@@ -243,12 +261,24 @@ def score_predictions(pred_dir: str, truth_map: dict[str, list[str]], *, n: int 
     Each row: file, csd_refcode, best_true_refcode, passed, clash, nmatched_1/rmsd_1,
     nmatched_{n}/rmsd_{n}, status, inverted. Truth CIFs are loaded once; ``n_jobs`` > 1 scores the
     predictions in parallel processes (rows are identical to the serial run and keep file order).
+
+    The comparison options are those of `compare`. ``bonds`` applies to the predictions (``"file"``:
+    take molecules from each prediction's own bond list). ``reassemble`` (default off): a prediction
+    that cannot be assembled, or whose molecular composition matches none of its truths', is
+    re-assembled guided by each truth in turn (`load` with ``like=``); rows then carry an extra
+    ``assembly`` column recording how the prediction's molecules were delimited. Predictions that
+    already match are untouched.
     """
     need = math.ceil(n * match_fraction)
     files = sorted(Path(pred_dir).glob("*.cif"))
-    truths = {t: load(t) for t in sorted({t for ts in truth_map.values() for t in ts})}
+    load_kw = dict(include_hydrogens=include_hydrogens, drop_minor_occupancy=drop_minor_occupancy)
+    compare_kw = dict(n=n, allow_inversion=allow_inversion, mol_rmsd_tol=mol_rmsd_tol,
+                      match_fraction=match_fraction, allow_partial=allow_partial,
+                      refine_schedule=refine_schedule, topology=topology, symmetric=symmetric, search=search)
+    truths = {t: load(t, **load_kw) for t in sorted({t for ts in truth_map.values() for t in ts})}
     jobs = [(str(f), refcode_from_filename(f.name), tuple(truth_map.get(refcode_from_filename(f.name), [])),
-             n, need, mol_rmsd_tol, match_fraction, clash_tol, lattice_tol) for f in files]
+             need, clash_tol, lattice_tol, {**load_kw, "bonds": bonds}, reassemble, compare_kw)
+            for f in files]
     if n_jobs == 1:
         _init_worker([], truths)
         return [_score_job(job) for job in jobs]
@@ -256,24 +286,44 @@ def score_predictions(pred_dir: str, truth_map: dict[str, list[str]], *, n: int 
         return list(ex.map(_score_job, jobs, chunksize=max(1, len(jobs) // (n_jobs * 16))))
 
 
+def _guided_load(fpath: str, pred: Structure | None, truths: list[Structure],
+                 load_kw: dict) -> Structure | None:
+    """The prediction as loaded if its composition matches a truth's, else the first truth-guided
+    re-assembly that does (or the original, possibly None, when none does)."""
+    targets = [composition(t.molecules) for t in truths]
+    if pred is not None and composition(pred.molecules) in targets:
+        return pred
+    for truth in truths:
+        try:
+            redo = load(fpath, like=truth, **load_kw)
+        except ValueError:
+            continue
+        if redo.assembly.startswith("guided"):
+            return redo
+    return pred
+
+
 def _score_job(job) -> dict:
-    fpath, ref, truth_paths, n, need, mol_rmsd_tol, match_fraction, clash_tol, lattice_tol = job
+    fpath, ref, truth_paths, need, clash_tol, lattice_tol, load_kw, reassemble, compare_kw = job
+    n = compare_kw["n"]
     fname = Path(fpath).name
-    pred = _try_load(fpath)
+    pred = _try_load(fpath, **load_kw)
+    if reassemble:
+        pred = _guided_load(fpath, pred, [_WORKER_TRUTHS[t] for t in truth_paths], load_kw)
+    extra = {"assembly": "" if pred is None else pred.assembly} if reassemble else {}
     if pred is None:
-        row = _row(fname, ref, None, None, n, need, False, mol_rmsd_tol, lattice_tol)
-        return {**row, "status": "load_error"}
+        row = _row(fname, ref, None, None, n, need, False, lattice_tol)
+        return {**row, "status": "load_error", **extra}
     clash = intermolecular_clash(pred) > clash_tol
     best, best_path = None, None
     for tpath in truth_paths:
-        r = compare_structures(pred, _WORKER_TRUTHS[tpath], n=n, mol_rmsd_tol=mol_rmsd_tol,
-                               match_fraction=match_fraction)
+        r = compare_structures(pred, _WORKER_TRUTHS[tpath], **compare_kw)
         if _rank(r) > _rank(best):
             best, best_path = r, tpath
-    return _row(fname, ref, best, best_path, n, need, clash, mol_rmsd_tol, lattice_tol)
+    return {**_row(fname, ref, best, best_path, n, need, clash, lattice_tol), **extra}
 
 
-def _row(fname, ref, r, best_path, n, need, clash, mol_rmsd_tol, lattice_tol) -> dict:
+def _row(fname, ref, r, best_path, n, need, clash, lattice_tol) -> dict:
     if r is None:
         return {"file": fname, "csd_refcode": ref, "best_true_refcode": "", "passed": False,
                 "clash": clash, "nmatched_1": 0, "rmsd_1": float("nan"),

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OXtalign: crystal packing similarity in your browser</title>
+<meta name="description" content="Compare the packing of molecular crystals (RMSD_n) entirely in your browser. Nothing is uploaded.">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2316150f'/%3E%3Ccircle cx='12.5' cy='16' r='6.5' fill='none' stroke='%23f4f2ec' stroke-width='2'/%3E%3Ccircle cx='19.5' cy='16' r='6.5' fill='none' stroke='%236da7ec' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/newsreader-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="css/app.css">
+<script src="js/theme-init.js"></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap top-in">
+    <a class="brand" href="#compare" aria-label="OXtalign home">
+      <svg viewBox="0 0 32 22" width="30" height="21" aria-hidden="true"><circle cx="11" cy="11" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="21" cy="11" r="8.5" fill="none" stroke="var(--accent)" stroke-width="1.8"/></svg>
+      <span>OXtalign</span>
+    </a>
+    <nav class="tabs" aria-label="Sections">
+      <a href="#compare" data-tab="compare">Compare</a>
+      <a href="#batch" data-tab="batch">Batch</a>
+      <a href="#about" data-tab="about">About</a>
+    </nav>
+    <div class="top-right">
+      <button id="runtime" class="runtime" data-state="loading" aria-live="polite" aria-controls="runtime-pop" aria-expanded="false" title="Runtime status">
+        <span class="dot" aria-hidden="true"></span><span id="runtime-text">Loading runtime</span>
+      </button>
+      <button id="theme" class="icon-btn" aria-label="Switch colour theme" title="Switch colour theme">
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5a7.5 7.5 0 1 0 0 15z" fill="currentColor"/><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" stroke-width="1.5"/></svg>
+      </button>
+    </div>
+  </div>
+  <div class="boot-bar" id="boot-bar" aria-hidden="true"><i></i></div>
+  <div id="runtime-pop" class="pop" hidden></div>
+</header>
+
+<main id="main" class="wrap">
+
+  <!-- ───────────────────────── Compare ───────────────────────── -->
+  <section id="tab-compare" class="tab" aria-labelledby="h-compare">
+    <div class="hero">
+      <h1 id="h-compare">Do two crystals pack the same way?</h1>
+      <p class="lede">Add two structures to see their 3D overlay, how many molecules match, and the RMSD<sub>n</sub> of the match.
+        <span class="private"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v6.5h-9z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>Files stay on this device.</span></p>
+    </div>
+
+    <div class="pair-inputs">
+      <div class="slot" data-slot="a"></div>
+      <div class="slot" data-slot="b"></div>
+    </div>
+
+    <div class="under-inputs">
+      <div class="examples" id="examples" aria-label="Examples">
+        <span class="label">Try</span>
+      </div>
+      <details class="options" id="compare-options">
+        <summary>Options</summary>
+        <div class="option-grid" data-options="compare"></div>
+      </details>
+    </div>
+
+    <div id="compare-result" class="result" aria-live="polite"></div>
+  </section>
+
+  <!-- ───────────────────────── Batch ───────────────────────── -->
+  <section id="tab-batch" class="tab" hidden aria-labelledby="h-batch">
+    <div class="hero">
+      <h1 id="h-batch">Did the predictions find the crystal?</h1>
+      <p class="lede">Drop predicted structures and the reference forms. Each prediction is compared with every reference of its compound and scored the way CSP benchmarks do: at least half the shell matched, and no steric clash.
+        <span class="private"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4.5 7V5a3.5 3.5 0 0 1 7 0v2M3.5 7h9v6.5h-9z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg>Files stay on this device.</span></p>
+    </div>
+    <div id="score-root"></div>
+  </section>
+
+  <!-- ───────────────────────── About ───────────────────────── -->
+  <section id="tab-about" class="tab prose" hidden aria-labelledby="h-about">
+    <div class="hero"><h1 id="h-about">How this works</h1></div>
+    <div class="cols">
+      <div>
+        <h2>The measure</h2>
+        <p>RMSD<sub>n</sub> is the standard packing-similarity measure in crystal structure prediction (Chisholm &amp; Motherwell, <i>J. Appl. Cryst.</i> 2005). Take one molecule of crystal A with its <i>n</i> − 1 nearest neighbours, find the rigid motion that best lays that shell onto crystal B, and report two numbers: how many of the <i>n</i> molecules land within a tolerance of a counterpart (1 Å by default), and the root-mean-square atomic deviation over those that do.</p>
+        <p>A comparison is <b>full</b> when all <i>n</i> molecules match, <b>partial</b> when at least half do, and <b>failed</b> otherwise. Fifteen of fifteen with an RMSD of a few tenths of an ångström means the same packing. The two structures must be the same compound unless “Allow partial compounds” is on.</p>
+        <h2>Reading a result</h2>
+        <p>Under Details is a third number, the capped whole-shell score: the RMSD over all <i>n</i> molecules with each one's deviation capped at the tolerance, so a molecule that does not match counts as the tolerance instead of dropping out. It is a single continuous value, which makes it the one to sort by when ranking many structures against one.</p>
+        <p>“Thorough search” gives an incomplete match more work and finds more partial matches, particularly between deformed or predicted structures, at two to four times the time. A crystal does not match its mirror image unless “Allow the mirror image” is on.</p>
+        <p>Atoms are paired along the bonds of each molecule. If the two files give a molecule different bond graphs, usually because one borderline bond is perceived in one structure and not the other, its atoms are paired by position instead and the result says so.</p>
+      </div>
+      <div>
+        <h2>Privacy</h2>
+        <p>Nothing is computed on a server. The page, the Python runtime and the libraries are static files; your structures are read by the browser, parsed and compared in background threads of this tab, and never sent anywhere. The page can request files only from the address it was loaded from, and the only things it asks for are its own files. There are no analytics and no cookies.</p>
+        <p>Two things are kept on your device between visits: a copy of the runtime, so it is not downloaded again, and your choice of light or dark. Structures and results are gone when you close the tab.</p>
+        <h2>Formats</h2>
+        <p>CIF (small-molecule and mmCIF), PDB (with or without CRYST1) and XYZ / extended XYZ. Hydrogens are dropped unless you keep them, and disorder sites with occupancy below 0.5 are dropped. Z′ &gt; 1, co-crystals, salts and predicted clusters without a unit cell work as they are.</p>
+        <p>The example crystals are experimental structures from the <a href="https://www.crystallography.net/cod/" rel="noopener">Crystallography Open Database</a>.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap foot">
+  <span>OXtalign <span id="foot-version"></span> · Apache-2.0 · <a href="https://github.com/OXtal/oxtalign" rel="noopener">source</a> · <a href="https://arxiv.org/abs/2512.06987" rel="noopener">paper</a></span>
+  <span>No server, no analytics, no cookies.</span>
+</footer>
+
+<dialog id="pair-dialog" class="pair-dialog" aria-label="Pair overlay">
+  <div class="dialog-head">
+    <span id="pair-dialog-title" class="dialog-title"></span>
+    <button class="icon-btn" id="pair-dialog-close" aria-label="Close"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
+  </div>
+  <div id="pair-dialog-body" class="result"></div>
+</dialog>
+
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+<noscript><p class="wrap">OXtalign runs in your browser and needs JavaScript and WebAssembly.</p></noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

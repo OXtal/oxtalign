@@ -1,0 +1,69 @@
+name: Web app (GitHub Pages)
+
+# Builds the browser app in web/ from the checked-out source (the oxtalign wheel is built from this
+# very commit) and, when asked to, publishes it to GitHub Pages.
+#
+# It never runs on a push. It runs
+#   * when a release is published: builds from the release's tag and deploys;
+#   * when started by hand (Actions > Web app > Run workflow): builds and checks the chosen branch
+#     or tag, and deploys only if "deploy" is ticked. Without it the built site is kept as a
+#     workflow artifact, visible to people with access to the repository, to download and test.
+#
+# Deploying needs Pages switched on for the repository with "GitHub Actions" as the source
+# (Settings > Pages). A Pages site is public on most plans even when the repository is private:
+# see "Testing privately" in web/README.md before the first deploy.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: "Publish to GitHub Pages (leave off to only build and check)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4          # the release's tag, or the ref chosen in "Run workflow"
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Build the site (pinned runtime, verified by SHA-256; oxtalign wheel from this commit)
+        run: uv run --no-project python web/build.py --dist _site
+      - name: Check it in a headless browser (every flow; fails on a console error or an off-origin request)
+        run: |
+          uv run --no-project --with playwright playwright install --with-deps chromium
+          uv run --no-project --with playwright python web/dev/shots.py _shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: _shots
+          if-no-files-found: ignore
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    if: github.event_name == 'release' || inputs.deploy
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

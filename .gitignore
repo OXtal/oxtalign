@@ -26,8 +26,8 @@ overlay.html
 *.log
 
 # Fixtures that are not redistributed (see tests/data/README.md)
-tests/data/experimental/
-tests/data/csd_families/
+tests/data/experimental
+tests/data/csd_families
 tests/data/predicted/*
 !tests/data/predicted/CAPRYL_seed*_sample_0.cif
 !tests/data/predicted/RUSXEM_seed0_sample_0.cif
@@ -41,3 +41,10 @@ scratch/
 
 # Local secrets
 .env
+
+# Agent worktrees
+.claude/
+
+# Web app: downloaded runtime and copied examples
+web/vendor/
+web/examples/predicted/

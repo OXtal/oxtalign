@@ -35,3 +35,16 @@ def test_kabsch_single_atom_is_pure_translation():
 def test_radius_of_gyration_known_value():
     pts = np.array([[1.0, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0]])
     assert abs(radius_of_gyration(pts) - 1.0) < 1e-12
+
+
+def test_batched_and_shared_forms_are_bit_identical():
+    """The fast forms the matching core leans on reproduce the plain ones bit for bit."""
+    from oxtalign.align import _row_sums, kabsch_target, rmsd
+    rng = np.random.default_rng(3)
+    for shape in [(1, 3), (7, 3), (300, 3), (4, 9, 3), (15, 40, 3)]:
+        x = rng.normal(size=shape) * 7.0
+        assert np.array_equal(_row_sums(x * x), np.add.reduce(x * x, axis=-1))
+    P, Q = rng.normal(size=(40, 3)), rng.normal(size=(40, 3)) + 5.0
+    assert rmsd(P, Q) == np.sqrt(np.mean(np.add.reduce((P - Q) ** 2, axis=1)))
+    for fitted, plain in zip(kabsch(P, Q, kabsch_target(Q)), kabsch(P, Q), strict=True):
+        assert np.array_equal(fitted, plain)

@@ -56,3 +56,15 @@ def test_determinism_under_repeat(pred):
     b = compare(s, scr, n=15)
     assert a.n_matched == b.n_matched and (a.rmsd_n == b.rmsd_n or
                                            (np.isnan(a.rmsd_n) and np.isnan(b.rmsd_n)))
+
+
+def test_collapsed_cell_is_refused_not_tiled():
+    """A cell with almost no volume per atom would need unbounded lattice images: a failed result."""
+    from oxtalign import compare, from_arrays
+    elements = ["C", "C", "N", "O"] * 3
+    rng = np.random.default_rng(0)
+    frac = rng.random((12, 3))
+    good = from_arrays(elements, frac, cell=(9.0, 10.0, 11.0, 90.0, 95.0, 90.0), bonds=[(0, 1)])
+    flat = from_arrays(elements, frac, cell=(9.0, 10.0, 0.05, 90.0, 95.0, 90.0), bonds=[(0, 1)])
+    r = compare(good, flat, n=4)
+    assert r.status == "failed" and r.n_matched == 0 and "per atom" in r.message

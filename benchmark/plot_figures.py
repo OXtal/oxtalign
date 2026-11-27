@@ -1,15 +1,18 @@
-"""Render the README figures from benchmark/results/*.csv into docs/figures/.
+"""Render the README figures into docs/figures/ from the tables in the results directory
+($OXTALIGN_BENCH_RESULTS, else benchmark/results/).
 
-    uv run --extra viz python benchmark/plot_figures.py [--only agreement,throughput,shell,beyond]
+    python benchmark/plot_figures.py [--only agreement,throughput,shell,beyond]
 
-Inputs (produced by oxtalign_bench.py / compack_bench.py / deformation_sweep.py / csp_demo.py):
-  oxtalign_timing_n15.csv, compack_timing_n15.csv, oxtalign_scaling_n15.csv, compack_scaling_n15.csv,
-  oxtalign_shell_sweep.csv, compack_shell_sweep.csv, sweep_pairs.csv, deformation_sweep.csv, csp_demo_matrix.csv
-A figure is skipped (with a note) when its inputs are missing.
+Inputs: compack_reference.csv and compack_{timing,scaling}_n15.csv / compack_shell_sweep.csv
+(fetch_and_compack.py, compack_bench.py; CSD licence), oxtalign_{timing,scaling}_n15.csv,
+oxtalign_shell_sweep.csv and sweep_pairs.csv (oxtalign_bench.py), deformation_sweep.csv
+(deformation_sweep.py) and csp_demo_matrix.csv (csp_demo.py). A figure is skipped (with a note) when its inputs are missing. Needs matplotlib
+(the ``viz`` extra).
 """
 import argparse
 import csv
 import math
+import os
 from pathlib import Path
 
 import matplotlib
@@ -20,7 +23,7 @@ import numpy as np  # noqa: E402
 from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[1]
-RES = REPO / "benchmark" / "results"
+RES = Path(os.environ.get("OXTALIGN_BENCH_RESULTS", REPO / "benchmark" / "results"))
 OUT = REPO / "docs" / "figures"
 
 # Palette (validated light-surface set): series 1 = oxtalign, series 2 = COMPACK; grays for agreement/ink.
@@ -214,12 +217,8 @@ def fig_shell():
     cn, cm, cl, ch, cdone = stats(c)
     fig, (ax1, ax2, ax3) = plt.subplots(1, 3, figsize=(14.5, 4.4), gridspec_kw={"wspace": 0.32})
 
-    # (a) oxtalign alone, linear axes: a fixed seeding cost plus a per-molecule cost
-    # Fit the linear regime only. Past n ~ 50 the cost turns superlinear, because both the shell and
-    # the candidate-image set it is matched against grow with n; extending the dashed line over the
-    # whole range shows that departure rather than averaging it away.
-    LINEAR_TO = 50
-    fit_mask = (on > 0) & (on <= LINEAR_TO)
+    # (a) oxtalign alone, linear axes: a fixed seeding cost plus a per-molecule cost, fitted over every n
+    fit_mask = on > 0
     slope, intercept = np.polyfit(on[fit_mask], 1000 * om[fit_mask], 1)
     xs = np.array([0, on.max()])
     ax1.plot(xs, intercept + slope * xs, color=AXIS, lw=1, ls=(0, (3, 3)), zorder=1)
@@ -229,10 +228,11 @@ def fig_shell():
     ax1.set_ylim(0, 1000 * oh.max() * 1.1)
     ax1.set_xlabel("shell size n (molecules)")
     ax1.set_ylabel("OXtalign time per comparison (ms), median and p10–p90")
-    ax1.set_title(f"OXtalign cost: {intercept:.1f} ms + {slope:.2f} ms × n  (n ≤ {LINEAR_TO})")
-    ax1.text(0.04, 0.96, f"{npairs} pairs; linear fit R² = "
-             f"{1 - np.sum((1000 * om[fit_mask] - (intercept + slope * on[fit_mask])) ** 2) / np.sum((1000 * om[fit_mask] - np.mean(1000 * om[fit_mask])) ** 2):.3f}"
-             f" over n ≤ {LINEAR_TO};\nsuperlinear beyond",
+    ax1.set_title("OXtalign cost vs shell size")
+    r2 = 1 - (np.sum((1000 * om[fit_mask] - (intercept + slope * on[fit_mask])) ** 2)
+              / np.sum((1000 * om[fit_mask] - np.mean(1000 * om[fit_mask])) ** 2))
+    ax1.text(0.04, 0.96, f"{npairs} pairs; median ≈ {intercept:.1f} ms + {slope:.3f} ms × n\n"
+             f"(least squares over all n, R² = {r2:.3f})",
              transform=ax1.transAxes, ha="left", va="top", fontsize=8.5, color=INK2)
 
     # (b) both engines on COMPACK's range, log y
@@ -243,8 +243,10 @@ def fig_shell():
     ax2.plot(cn, cm, "-o", color=ORANGE, lw=2, label="COMPACK", zorder=3, **MARK)
     for n, m, d in zip(cn, cm, cdone, strict=True):
         if d < 1.0:
+            left = n < 0.25 * cn.max()              # near the y axis: label below and to the right of the point
             ax2.annotate(f"{round((1 - d) * len(c[n]))} of {len(c[n])} failed", (n, m), textcoords="offset points",
-                         xytext=(-6, 8), ha="right", fontsize=8, color=INK2)
+                         xytext=(8, -6) if left else (-6, 8), ha="left" if left else "right",
+                         va="top" if left else "baseline", fontsize=8, color=INK2)
     ax2.set_yscale("log")
     ax2.set_xlim(0, cn.max() * 1.08)
     ax2.set_xlabel("shell size n (molecules)")
@@ -315,7 +317,7 @@ def fig_beyond():
     fx, fy = np.array(full).T
     ax.plot(fx, fy, "o", color=BLUE, zorder=3, label="all 15 matched", **MARK)
     ax.set_xlim(0, 2.05)
-    ax.set_ylim(0, 1.05)
+    ax.set_ylim(0, 1.25)                     # headroom for the legend above the data
     ax.set_xlabel("applied RMS displacement per molecule (Å)")
     ax.set_ylabel("RMSD$_{15}$ over matched molecules (Å)")
     ax.set_title("RMSD$_{15}$ vs applied perturbation")

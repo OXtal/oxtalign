@@ -1,0 +1,4 @@
+# produced by build.py
+vendor/
+examples/predicted/
+__pycache__/

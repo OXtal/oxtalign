@@ -7,7 +7,8 @@ Two input flavours are handled transparently:
 * mmCIF / PDBx (predicted): Cartesian coords, no cell, explicit ``_chem_comp_bond`` connectivity,
   molecule copies tagged by ``label_asym_id``.
 
-Coordinates in the returned RawStructure are always CARTESIAN.
+Coordinates in the returned RawStructure are always CARTESIAN. A small-molecule CIF's own bond list
+(``_geom_bond_*`` with site-symmetry codes) is read only on request (``bonds=True``).
 """
 
 from __future__ import annotations
@@ -19,9 +20,11 @@ from dataclasses import dataclass
 import gemmi
 import numpy as np
 
+from .cell import symop_matrices
 from .model import RawStructure, UnitCell
 
 _ESD = re.compile(r"\(\d+\)")
+_SYMCODE = re.compile(r"^(\d+)(?:_(\d)(\d)(\d))?$")
 
 
 @dataclass(frozen=True)
@@ -88,18 +91,22 @@ def read(
     disorder: str = "all",
     small_structure=None,
     selected_labels: Collection[str] | None = None,
+    bonds: bool = False,
 ) -> RawStructure:
     """Read a CIF, optionally reusing an already parsed gemmi block.
 
     Bulk ingestion needs both crystallographic metadata and coordinates.  Accepting
     ``block`` avoids parsing every CIF a second time solely to collect metadata.
+
+    ``bonds=True`` also reads a small-molecule CIF's ``_geom_bond`` loop into ``explicit_bonds`` /
+    ``bond_sites`` (ValueError if the file has none). An mmCIF's ``_chem_comp_bond`` is always read.
     """
     if disorder not in {"all", "dominant"}:
         raise ValueError(f"unknown disorder policy: {disorder!r}")
     if selected_labels is not None and disorder != "all":
         raise ValueError("selected_labels and a non-'all' disorder policy are mutually exclusive")
     if block is None:
-        block = gemmi.cif.read(str(path)).sole_block()
+        block = _parse(str(path))
     if block.find_loop("_atom_site.Cartn_x") or block.find_loop("_atom_site_Cartn_x"):
         return _read_mmcif(block, str(path))
     if block.find_loop("_atom_site_fract_x"):
@@ -109,10 +116,50 @@ def read(
             disorder=disorder,
             small_structure=small_structure,
             selected_labels=selected_labels,
+            bonds=bonds,
         )
     raise ValueError(
         f"{path}: no recognized atom-site coordinates (_atom_site.Cartn_x or _atom_site_fract_x)"
     )
+
+
+# Text fields a deposited CIF may embed whole (reflections, refinement input) that nothing here reads.
+_BULK_FIELDS = ("_shelx_hkl_file", "_shelx_fab_file", "_shelx_res_file")
+_BULK_SIZE = 65_536
+
+
+def _parse(path: str):
+    """gemmi's parse of a CIF, without the embedded reflection / instruction files of a large one.
+
+    Parsing costs ~10 us per kB, and a deposited CIF can carry megabytes of _shelx_hkl_file that no
+    reader here uses. Such a text field (tag, then a ';'-delimited field) is replaced by '?' before
+    the parse; anything that does not look exactly like that is parsed as it stands.
+    """
+    if path.endswith(".gz"):
+        return gemmi.cif.read(path).sole_block()
+    with open(path, "rb") as fh:
+        raw = fh.read()
+    if len(raw) < _BULK_SIZE or not any(tag.encode() in raw for tag in _BULK_FIELDS):
+        return gemmi.cif.read(path).sole_block()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return gemmi.cif.read(path).sole_block()
+    for tag in _BULK_FIELDS:
+        at = text.find("\n" + tag)
+        if at < 0 or text.count(tag) != 1:              # anything unusual: leave it to the parser
+            continue
+        head = at + 1 + len(tag)
+        start = text.find("\n;", head)
+        stop = text.find("\n;", start + 2) if start >= 0 else -1
+        if (start < 0 or stop < 0 or text[head:start].strip()
+                or text[head:head + 1] not in (" ", "\t", "\r", "\n")):
+            continue
+        text = text[:at + 1] + tag + " ?" + text[stop + 2:]
+    try:
+        return gemmi.cif.read_string(text).sole_block()
+    except (RuntimeError, ValueError):
+        return gemmi.cif.read(path).sole_block()
 
 
 def _present(value) -> bool:
@@ -250,6 +297,7 @@ def _read_small_molecule(
     disorder: str,
     small_structure=None,
     selected_labels: Collection[str] | None = None,
+    bonds: bool = False,
 ) -> RawStructure:
     st = small_structure or gemmi.make_small_structure_from_block(block)
     g = st.cell
@@ -277,7 +325,59 @@ def _read_small_molecule(
         occs.append(float(s.occ))
     fracs = np.array(fracs, dtype=float)
     coords = fracs @ orth.T
-    return RawStructure(elements, coords, labels, np.array(occs), cell, None, path)
+    explicit, sites = _read_geom_bonds(block, labels, fracs, symops, path) if bonds else (None, None)
+    return RawStructure(elements, coords, labels, np.array(occs), cell, explicit, path, sites)
+
+
+def _site_symmetry(code: str, ops, path: str) -> tuple[int, np.ndarray]:
+    """Operator index and lattice translation of a CIF site-symmetry code ('2_655', '3', '.')."""
+    code = code.strip()
+    if code in {"", ".", "?"}:
+        return 0, np.zeros(3)
+    match = _SYMCODE.match(code)
+    if match is None:
+        raise ValueError(f"{path}: unreadable site-symmetry code {code!r} in _geom_bond")
+    n = int(match.group(1))
+    if not 1 <= n <= len(ops):
+        raise ValueError(f"{path}: site-symmetry code {code!r} names operator {n} of {len(ops)}")
+    shift = np.zeros(3) if match.group(2) is None else np.array([int(match.group(k)) - 5 for k in (2, 3, 4)])
+    return n - 1, shift
+
+
+def _read_geom_bonds(block, labels, fracs, symops, path):
+    """The CIF's bond list as (atom index pairs, (K, 2, 3) fractional positions of the bonded sites).
+
+    Each site is ``op(x) + translation`` from its ``_geom_bond_site_symmetry_*`` code (identity when
+    the column is absent). Bonds naming an atom that is not in ``labels`` (e.g. removed by a disorder
+    selection) are skipped; a bond naming a label that occurs twice in the atom list is ambiguous.
+    """
+    table = block.find("_geom_bond_", ["atom_site_label_1", "atom_site_label_2",
+                                        "?site_symmetry_1", "?site_symmetry_2"])
+    if not len(table):
+        raise ValueError(f"{path}: no _geom_bond loop to take bonds from")
+    index: dict[str, int] = {}
+    repeated: set[str] = set()
+    for k, label in enumerate(labels):
+        if label in index:
+            repeated.add(label)
+        index.setdefault(label, k)
+    ops = symop_matrices(symops)
+    pairs, sites = [], []
+    for row in table:
+        a, b = row.str(0), row.str(1)
+        if a not in index or b not in index:
+            continue
+        if a in repeated or b in repeated:
+            raise ValueError(f"{path}: _geom_bond names atom label {a if a in repeated else b!r}, "
+                             f"which is not unique in the atom list")
+        ends = []
+        for atom, column in ((index[a], 2), (index[b], 3)):
+            op, shift = _site_symmetry(row.str(column) if row.has(column) else ".", ops, path)
+            R, t = ops[op]
+            ends.append(fracs[atom] @ R.T + t + shift)
+        pairs.append((index[a], index[b]))
+        sites.append(ends)
+    return pairs, np.array(sites, dtype=float).reshape(-1, 2, 3)
 
 
 def _read_mmcif(block: gemmi.cif.Block, path: str) -> RawStructure:
@@ -304,11 +404,11 @@ def _read_mmcif(block: gemmi.cif.Block, path: str) -> RawStructure:
     return RawStructure(elements, coords, labels, np.ones(n), None, explicit_bonds, path)
 
 
-def _read_bonds(block, asym_ids, comp_ids, atom_ids, index_of) -> list[tuple[int, int]]:
+def _read_bonds(block, asym_ids, comp_ids, atom_ids, index_of) -> list[tuple[int, int]] | None:
     """Expand per-species _chem_comp_bond rows onto every molecule copy (label_asym_id)."""
     bt = block.find("_chem_comp_bond.", ["comp_id", "atom_id_1", "atom_id_2"])
     if not len(bt):
-        return []
+        return None                       # no bond table: perceive bonds instead of isolating every atom
     # bonds[comp_id] = list of (atom_id_1, atom_id_2)
     by_comp: dict[str, list[tuple[str, str]]] = {}
     for row in bt:

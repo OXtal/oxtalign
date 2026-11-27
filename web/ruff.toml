@@ -1,0 +1,5 @@
+# The web tooling embeds JavaScript snippets and selectors in strings; long lines are fine here.
+extend = "../pyproject.toml"
+
+[lint]
+extend-ignore = ["E501"]

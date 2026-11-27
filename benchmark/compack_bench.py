@@ -1,4 +1,6 @@
-"""COMPACK timing / parallel-scaling / shell-size runs (CCDC env). Writes CSVs under benchmark/results/.
+"""COMPACK timing / parallel-scaling / shell-size runs (CCDC env, needs a CSD licence). Writes CSVs to
+the results directory ($OXTALIGN_BENCH_RESULTS, else benchmark/results/); CIF paths in the reference table
+are relative to $OXTALIGN_BENCH_DATA, else the repository root.
 
     micromamba run -n ccdc python benchmark/compack_bench.py timing  --shell 15 --workers 1
     micromamba run -n ccdc python benchmark/compack_bench.py scaling --shell 15 --workers 1,2,4,8,16,32
@@ -12,6 +14,7 @@ wall-clock kill, because COMPACK's internal timeout is not reliably honoured for
 import argparse
 import csv
 import json
+import os
 import subprocess
 import sys
 import time
@@ -19,7 +22,8 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-RESULTS = REPO / "benchmark" / "results"
+RESULTS = Path(os.environ.get("OXTALIGN_BENCH_RESULTS", REPO / "benchmark" / "results"))
+DATA = Path(os.environ.get("OXTALIGN_BENCH_DATA", REPO))
 _CRYSTALS: dict = {}
 
 
@@ -43,7 +47,7 @@ def _configure(engine, size, timeout_ms):
 def _crystal(rel):
     if rel not in _CRYSTALS:
         from ccdc.io import CrystalReader
-        with CrystalReader(str(REPO / rel)) as reader:
+        with CrystalReader(str(DATA / rel)) as reader:
             _CRYSTALS[rel] = reader[0]
     return _CRYSTALS[rel]
 
@@ -67,7 +71,7 @@ def _task(args):
 
 
 def _write(rows, path):
-    RESULTS.mkdir(exist_ok=True)
+    RESULTS.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="") as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
         w.writeheader()

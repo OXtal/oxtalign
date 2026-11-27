@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>oxtalign web: benchmark harness</title>
+<p>Driven by <code>web/dev/bench.py</code> (Playwright). Not part of the site.</p>
+<script type="module">
+import { Pool } from "../js/pool.js";
+
+const events = [];
+const pool = new Pool((w, data) => events.push({ worker: w.index, at: performance.now(), ...data }));
+window.bench = {
+  pool, events,
+  async cold() {
+    await pool.primary.ready;
+    return { info: pool.primary.info, timing: pool.primary.timing };
+  },
+  // Serial load + all-pairs on worker 0: per-load and per-comparison times, and the values.
+  async serial(files, opts) {
+    const loads = [];
+    for (const f of files) loads.push((await pool.submit("add", { key: f.key, name: f.name, text: f.text }, { pin: 0 })).ms);
+    const cmp = [], rows = [];
+    for (let i = 0; i < files.length; i++) for (let j = i + 1; j < files.length; j++) {
+      const r = await pool.submit("compare", { a: files[i].key, b: files[j].key, opts }, { pin: 0 });
+      cmp.push(r.ms);
+      rows.push([i, j, r.n_matched, r.rmsd_n == null ? null : Math.round(r.rmsd_n * 1e6) / 1e6]);
+    }
+    return { loads, cmp, rows };
+  },
+  async overlay(a, b, opts) {
+    const t = performance.now();
+    const r = await pool.submit("overlay", { a, b, opts }, { pin: 0 });
+    return { wall: performance.now() - t, compute_ms: r.result.ms, molecules: r.payload.molecules.length };
+  },
+  // All-pairs across `n` workers: wall time including pool start, load and hand-off.
+  async parallel(files, n, opts) {
+    const t0 = performance.now();
+    const workers = await pool.ensure(n);
+    const t1 = performance.now();
+    const sums = await pool.loadAll(files.map((f) => ({ ...f, key: "p" + n + ":" + f.key })), { workers });
+    const t2 = performance.now();
+    const keys = sums.filter((s) => !s.error).map((s) => s.key);
+    const jobs = [];
+    for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) jobs.push([keys[i], keys[j]]);
+    let got = 0, cpu = 0;
+    await pool.mapChunks(jobs, (chunk) => ["pairs", { jobs: chunk, opts }], { workers, onChunk: (rows) => { got += rows.length; rows.forEach((r) => (cpu += r.ms)); } });
+    const t3 = performance.now();
+    await pool.forget("p" + n + ":");
+    return { workers: n, pairs: jobs.length, got, spawn_ms: t1 - t0, load_ms: t2 - t1, pairs_ms: t3 - t2, cpu_ms: cpu,
+             failed_loads: sums.filter((s) => s.error).length };
+  },
+};
+window.benchReady = true;
+</script>

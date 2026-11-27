@@ -39,17 +39,49 @@ def _unit_cell(cell, symops) -> UnitCell:
     return UnitCell(g.a, g.b, g.c, g.alpha, g.beta, g.gamma, ops, orth, frac)
 
 
+def _periodic_bond_sites(bonds, frac: np.ndarray, cell: UnitCell) -> tuple[list[tuple[int, int]], np.ndarray]:
+    """Index pairs and the fractional positions of both bonded sites, for bonds given with a cell.
+
+    A row (i, j) bonds atom i to the image of atom j nearest to it (minimum image); a row
+    (i, j, na, nb, nc) to atom j displaced by that integer lattice translation.
+    """
+    rows = np.asarray(bonds)
+    if rows.ndim != 2 or rows.shape[1] not in (2, 5) or not np.all(rows == np.round(rows)):
+        raise ValueError("with a cell, bonds must be integer rows (i, j) or (i, j, na, nb, nc)")
+    rows = rows.astype(int)
+    i, j = rows[:, 0], rows[:, 1]
+    if len(rows) and (min(i.min(), j.min()) < 0 or max(i.max(), j.max()) >= len(frac)):
+        raise ValueError("bond atom index out of range")
+    if rows.shape[1] == 5:
+        shift = rows[:, 2:]
+    else:
+        delta = frac[j] - frac[i]
+        base = -np.round(delta)
+        near = np.stack(np.meshgrid(*[np.arange(-1, 2)] * 3, indexing="ij"), axis=-1).reshape(-1, 3)
+        trial = base[:, None, :] + near[None, :, :]                       # (K, 27, 3)
+        lengths = np.linalg.norm((delta[:, None, :] + trial) @ cell.orth.T, axis=2)
+        shift = trial[np.arange(len(rows)), np.argmin(lengths, axis=1)]
+    sites = np.stack([frac[i], frac[j] + shift], axis=1)
+    return list(zip(i.tolist(), j.tolist(), strict=True)), sites
+
+
 def from_arrays(elements: Sequence[str], coords, *, cell=None, fractional: bool | None = None,
                 symops: Sequence[str] | None = None, bonds=None, labels: Sequence[str] | None = None,
                 occupancies=None, include_hydrogens: bool = False, drop_minor_occupancy: bool = True,
-                source: str = "arrays") -> Structure:
+                source: str = "arrays", like: Structure | None = None) -> Structure:
     """Assemble a Structure from element symbols and coordinates (numpy only).
 
     ``cell``: ``None`` for an isolated cluster (Cartesian coordinates), else ``(a, b, c, alpha, beta, gamma)``
     or a 3x3 lattice matrix whose rows are the a, b, c vectors. With a cell, ``coords`` are fractional
     unless ``fractional=False``; pass one full unit cell, or the asymmetric unit together with ``symops``
-    (xyz triplets such as ``"-x,1/2+y,1/2-z"``). ``bonds`` (index pairs) are used for clusters; periodic
-    input is bond-perceived from covalent radii exactly like a CIF.
+    (xyz triplets such as ``"-x,1/2+y,1/2-z"``).
+
+    ``bonds`` (optional) gives the molecular graph instead of covalent-radius perception -- the way to
+    keep molecules apart when a predicted or deformed structure brings them within bonding distance.
+    Rows are atom index pairs (i, j); with a cell, j is the image nearest to i, or a row
+    (i, j, na, nb, nc) names the lattice translation of j explicitly. With ``symops`` the bonds belong
+    to the asymmetric unit given and are mapped to every symmetry copy. ``like`` guides perception by a
+    reference Structure's composition (see `oxtalign.load`).
     """
     elements = [_normalize_element(str(e)) for e in elements]
     coords = np.asarray(coords, dtype=float).reshape(-1, 3)
@@ -74,8 +106,12 @@ def from_arrays(elements: Sequence[str], coords, *, cell=None, fractional: bool 
             else:
                 frac_coords = uc.cart_to_frac(coords)
             cart = uc.frac_to_cart(frac_coords)
-        raw = RawStructure(elements, cart, labels, occ, uc, None, source)
-    return assemble(raw, include_hydrogens=include_hydrogens, drop_minor_occupancy=drop_minor_occupancy)
+        explicit, sites = None, None
+        if bonds is not None:
+            explicit, sites = _periodic_bond_sites(bonds, uc.cart_to_frac(cart), uc)
+        raw = RawStructure(elements, cart, labels, occ, uc, explicit, source, sites)
+    return assemble(raw, include_hydrogens=include_hydrogens, drop_minor_occupancy=drop_minor_occupancy,
+                    like=like)
 
 
 def from_ase(atoms, **kwargs) -> Structure:
