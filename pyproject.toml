@@ -1,6 +1,6 @@
 [project]
 name = "oxtalign"
-version = "0.2.0"
+version = "0.2.1"
 description = "OXtalign: fast, open RMSD_n crystal-packing similarity for molecular crystals"
 readme = "README.md"
 license = "Apache-2.0"

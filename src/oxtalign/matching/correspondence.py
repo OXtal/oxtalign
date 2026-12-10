@@ -15,7 +15,7 @@ from itertools import permutations, product
 import numpy as np
 from scipy.optimize import linear_sum_assignment
 
-from ..align import _cdist, _row_sums, rmsd
+from ..align import _cdist_sq, _row_sums, rmsd
 from .constants import MAX_START_PERMS
 
 
@@ -134,8 +134,9 @@ def atom_correspondence(a_coords, b_coords, plan: CorrespondencePlan):
     """Geometric atom correspondence between two molecules. Returns (perm, rmsd): A atom i -> B atom perm[i].
 
     Atoms sharing a class (topological colour, or local signature) are matched by Hungarian
-    assignment on their distance matrix; atoms whose signature count differs between the molecules
-    (flexible-bond noise) fall back to element-only matching. When the molecules have unequal atom
+    assignment on their squared distances, which gives the least-RMSD map within the classes; atoms
+    whose signature count differs between the molecules (flexible-bond noise) fall back to
+    element-only matching. When the molecules have unequal atom
     counts per element class (allow_partial / disorder drift), the rectangular Hungarian matches
     min(len_A, len_B) atoms per class and the surplus stays unmatched (perm == -1). RMSD is always
     computed over the matched atoms only, so a leftover -1 can never index B with a negative
@@ -155,7 +156,7 @@ def atom_correspondence(a_coords, b_coords, plan: CorrespondencePlan):
         xb = b_coords[plan.order_b]
         block = plan.block
         if block is not None:
-            d = _cdist(xa, xb)
+            d = _cdist_sq(xa, xb)                      # squared: the assignment minimises RMSD
             near = (d + block).argmin(axis=1)
             perm[plan.order_a] = plan.order_b[near]
             near.sort()
@@ -167,7 +168,7 @@ def atom_correspondence(a_coords, b_coords, plan: CorrespondencePlan):
                     perm[ai[r]] = bi[c]
         else:
             for ai, bi, sa, ea, sb, eb in classes:
-                r, c = linear_sum_assignment(_cdist(xa[sa:ea], xb[sb:eb]))
+                r, c = linear_sum_assignment(_cdist_sq(xa[sa:ea], xb[sb:eb]))
                 perm[ai[r]] = bi[c]                       # rectangular -> only min(len) get matched
     if plan.complete:
         return perm, rmsd(a_coords, b_coords[perm])
@@ -191,7 +192,7 @@ def atom_correspondence_stack(a_coords, posed, plan, want_rmsd=True):
     if classes:
         xa = a_coords[plan.order_a]
         q = len(xa)
-        d = _cdist(xa, posed[:, plan.order_b].reshape(-1, 3)).reshape(q, s, q).transpose(1, 0, 2)
+        d = _cdist_sq(xa, posed[:, plan.order_b].reshape(-1, 3)).reshape(q, s, q).transpose(1, 0, 2)
         near = (d + plan.block).argmin(axis=2)
         perms[:, plan.order_a] = plan.order_b[near]
         near.sort(axis=1)

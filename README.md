@@ -250,6 +250,6 @@ Apache License 2.0 (see `LICENSE`). If you use OXtalign, please cite OXtal and t
   author  = {Liu, Cheng-Hao},
   year    = {2026},
   url     = {https://github.com/OXtal/oxtalign},
-  version = {0.2.0}
+  version = {0.2.1}
 }
 ```

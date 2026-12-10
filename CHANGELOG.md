@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Fixed: atom maps now minimise RMSD (squared distances); 0.2.0 could overstate a molecule's RMSD by up to 0.09 Å.
+
 ## 0.2.0
 
 **Behaviour changes**
